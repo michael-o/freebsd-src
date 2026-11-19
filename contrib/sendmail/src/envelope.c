@@ -1154,7 +1154,11 @@ setsender(from, e, delimptr, delimchar, internal)
 			e->e_from.q_home = NULL;
 		}
 		if (FullName != NULL && !internal)
+		{
+			if (!rfc822_string(FullName))
+				FullName = addquotes(FullName, NULL);
 			macdefine(&e->e_macro, A_TEMP, 'x', FullName);
+		}
 	}
 	else if (!internal && OpMode != MD_DAEMON && OpMode != MD_SMTP)
 	{
