@@ -183,6 +183,19 @@ rfc822_string(s)
 			quoted = !quoted;
 		else if (!quoted)
 		{
+			/*
+			**  '(' and ')' are in the default MustQuoteChars
+			**  but were previously consumed by the comment
+			**  tracking below before reaching this check, so a
+			**  string with balanced parens was never flagged for
+			**  quoting even though they are specials (RFC 5322
+			**  3.2.3) that MUAs/MTAs may treat as a comment and
+			**  silently drop.
+			*/
+			if (commentlev == 0 &&
+			    strchr(MustQuoteChars, *c) != NULL)
+				return false;
+
 			if (*c == ')')
 			{
 				/* unbalanced ')' */
@@ -193,9 +206,6 @@ rfc822_string(s)
 			}
 			else if (*c == '(')
 				commentlev++;
-			else if (commentlev == 0 &&
-				 strchr(MustQuoteChars, *c) != NULL)
-				return false;
 		}
 		c++;
 	}
