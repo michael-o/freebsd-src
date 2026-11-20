@@ -742,9 +742,6 @@ http_parse_authenticate(const char *cp, http_auth_challenges_t *cs)
 		goto out;
 	}
 
-	/* In any case we've seen the header and we set the valid bit */
-	cs->valid = 1;
-
 	/* Need word first */
 	lex = http_header_lex(&cp, key);
 	if (lex != HTTPHL_WORD)
@@ -761,8 +758,12 @@ http_parse_authenticate(const char *cp, http_auth_challenges_t *cs)
 		init_http_auth_challenge(cs->challenges[cs->count]);
 		if (strcasecmp(key, "basic") == 0) {
 			cs->challenges[cs->count]->scheme = HTTPAS_BASIC;
+			/* We support this scheme: mark the result valid */
+			cs->valid = 1;
 		} else if (strcasecmp(key, "digest") == 0) {
 			cs->challenges[cs->count]->scheme = HTTPAS_DIGEST;
+			/* We support this scheme: mark the result valid */
+			cs->valid = 1;
 		} else {
 			cs->challenges[cs->count]->scheme = HTTPAS_UNKNOWN;
 			/*
@@ -1932,8 +1933,13 @@ http_request_body(struct url *URL, const char *op, struct url_stat *us,
 			     !server_challenges.valid) ||
 			    (conn->err == HTTP_NEED_PROXY_AUTH &&
 			     !proxy_challenges.valid)) {
-				/* 401/7 but no www/proxy-authenticate ?? */
-				DEBUGF("%03d without auth header\n", conn->err);
+				/*
+				 * 401/7 but no www/proxy-authenticate, or
+				 * none of the offered schemes are supported
+				 */
+				DEBUGF("%03d without supported auth scheme\n",
+				    conn->err);
+				http_seterr(conn->err);
 				goto ouch;
 			}
 			fetch_close(conn);
