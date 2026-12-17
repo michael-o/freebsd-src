@@ -25,13 +25,17 @@
  * EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <sys/param.h>
 #include <sys/types.h>
+#include <sys/sysctl.h>
+#include <dev/vmm/vmm_param.h>
 #include <net/ethernet.h>
+#include <net/ieee_oui.h>
 
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
-#include <md5.h>
+#include <sha.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,24 +101,52 @@ void
 net_genmac(struct pci_devinst *pi, uint8_t *macaddr)
 {
 	/*
-	 * The default MAC address is the standard NetApp OUI of 00-a0-98,
-	 * followed by an MD5 of the PCI slot/func number and dev name
+	 * Mirrors the approach of ether_gen_addr(9): hash the host UUID
+	 * together with a per-device identifier, then map the digest into
+	 * a FreeBSD-reserved OUI range -- here, the bhyve allocation
+	 * (OUI_FREEBSD_BHYVE_LOW/_HIGH, see ieee_oui.h) rather than the
+	 * generic one the kernel function draws from. If the host UUID
+	 * hasn't been set up yet, fall back to a random, locally
+	 * administered address, same as ether_gen_addr(9) does.
 	 */
-	MD5_CTX mdctx;
-	unsigned char digest[16];
-	char nstr[80];
+	SHA1_CTX ctx;
+	unsigned char digest[SHA_DIGEST_LENGTH];
+	char hostuuid[64];
+	/*
+	 * Large enough for "<hostuuid>-<slot>-<func>-<name>\0": hostuuid is
+	 * capped at sizeof(hostuuid) bytes; pi_slot/pi_func are uint8_t (up
+	 * to 3 digits each); the VM name returned by get_config_value("name")
+	 * is capped at VM_MAX_NAMELEN bytes (dev/vmm/vmm_param.h).
+	 */
+	char nstr[sizeof(hostuuid) + 3 + 3 + VM_MAX_NAMELEN + 4];
+	size_t len;
+	uint32_t nic;
 
-	snprintf(nstr, sizeof(nstr), "%d-%d-%s", pi->pi_slot,
+	len = sizeof(hostuuid);
+	if (sysctlbyname("kern.hostuuid", hostuuid, &len, NULL, 0) != 0 ||
+	    strcmp(hostuuid, "00000000-0000-0000-0000-000000000000") == 0) {
+		arc4random_buf(macaddr, ETHER_ADDR_LEN);
+		macaddr[0] &= 0xfe;	/* Unicast. */
+		macaddr[0] |= 0x02;	/* Locally administered. */
+		return;
+	}
+
+	snprintf(nstr, sizeof(nstr), "%s-%d-%d-%s", hostuuid, pi->pi_slot,
 	    pi->pi_func, get_config_value("name"));
 
-	MD5Init(&mdctx);
-	MD5Update(&mdctx, nstr, (unsigned int)strlen(nstr));
-	MD5Final(digest, &mdctx);
+	SHA1_Init(&ctx);
+	SHA1_Update(&ctx, nstr, strlen(nstr));
+	SHA1_Final(digest, &ctx);
 
-	macaddr[0] = 0x00;
-	macaddr[1] = 0xa0;
-	macaddr[2] = 0x98;
-	macaddr[3] = digest[0];
-	macaddr[4] = digest[1];
-	macaddr[5] = digest[2];
+	nic = ((uint32_t)digest[0] << 16 | (uint32_t)digest[1] << 8 |
+	    digest[2]) & 0xfffff;
+	if (nic == 0)
+		nic = 1;
+
+	macaddr[0] = (OUI_FREEBSD_BASE >> 40) & 0xff;
+	macaddr[1] = (OUI_FREEBSD_BASE >> 32) & 0xff;
+	macaddr[2] = (OUI_FREEBSD_BASE >> 24) & 0xff;
+	macaddr[3] = (nic >> 16) & 0xff;
+	macaddr[4] = (nic >> 8) & 0xff;
+	macaddr[5] = nic & 0xff;
 }
